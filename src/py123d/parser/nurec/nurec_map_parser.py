@@ -575,6 +575,9 @@ class NuRecMapParser(BaseMapParser):
         log_name: Optional[str] = None,
         map_source: str = "clip_gt_or_xodr",
         xodr_member: str = "map.xodr",
+        xodr_interpolation_step_size: float = 1.0,
+        xodr_connection_distance_threshold: float = 0.1,
+        xodr_internal_only: bool = True,
         alignment_enabled: bool = True,
         alignment_source: str = "world_base",
         alignment_rig_member: str = "rig_trajectories.json",
@@ -597,6 +600,9 @@ class NuRecMapParser(BaseMapParser):
         self._log_name = log_name
         self._map_source = map_source
         self._xodr_member = xodr_member
+        self._xodr_interpolation_step_size = xodr_interpolation_step_size
+        self._xodr_connection_distance_threshold = xodr_connection_distance_threshold
+        self._xodr_internal_only = xodr_internal_only
         self._alignment_enabled = alignment_enabled
         self._alignment_source = alignment_source
         self._alignment_rig_member = alignment_rig_member
@@ -758,7 +764,12 @@ class NuRecMapParser(BaseMapParser):
         xodr_bytes = archive.read(self._xodr_member)
         alignment = self._load_alignment(archive) if self._alignment_enabled else None
 
-        for map_object in iter_xodr_map_objects(io.BytesIO(xodr_bytes)):
+        for map_object in iter_xodr_map_objects(
+            xodr_file=io.BytesIO(xodr_bytes),
+            interpolation_step_size=self._xodr_interpolation_step_size,
+            connection_distance_threshold=self._xodr_connection_distance_threshold,
+            internal_only=self._xodr_internal_only,
+        ):
             yield _transform_map_object(map_object, alignment) if alignment is not None else map_object
 
     def _load_alignment(self, archive: ZipFile) -> NuRecMapAlignment:
