@@ -49,6 +49,9 @@ class CameraModel(SerialIntEnum):
     FTHETA = 2
     """F-theta polynomial camera model."""
 
+    KANNALA_BRANDT = 3
+    """Kannala-Brandt (equidistant fisheye) camera model, as OpenCV's fisheye module."""
+
 
 class CameraID(SerialIntEnum):
     """Enumeration of camera IDs. These are unique within a sensor rig and can be used as modality IDs for camera metadata."""
@@ -134,6 +137,12 @@ class CameraID(SerialIntEnum):
     FTCAM_R2 = 22
     """Right F-theta camera, third from front to back."""
 
+    # Kannala-Brandt cameras
+    # ------------------------------------------------------------------------------------------------------------------
+
+    KBCAM_F0 = 24
+    """Front Kannala-Brandt camera."""
+
 
 ALL_PINHOLE_CAMERA_IDS = [
     CameraID.PCAM_F0,
@@ -166,6 +175,10 @@ ALL_FTHETA_CAMERA_IDS = [
     CameraID.FTCAM_R0,
     CameraID.FTCAM_R1,
     CameraID.FTCAM_R2,
+]
+
+ALL_KANNALA_BRANDT_CAMERA_IDS = [
+    CameraID.KBCAM_F0,
 ]
 
 # ---------------------------------------------------------------------------
@@ -235,6 +248,13 @@ class BaseCameraMetadata(BaseModalityMetadata, abc.ABC):
     @abc.abstractmethod
     def height(self) -> int:
         """The height of the camera image in pixels."""
+
+    @property
+    def time_offset_us(self) -> int:
+        """Microseconds from a frame's stored timestamp to the moment its image represents, e.g. a rolling shutter's
+        mid-exposure. A null ``camera_to_global_se3`` is composed from the ego pose at the timestamp plus this offset.
+        Defaults to 0."""
+        return 0
 
     @property
     def channel_type(self) -> CameraChannelType:
