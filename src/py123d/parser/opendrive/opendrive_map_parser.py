@@ -14,8 +14,8 @@ from py123d.parser.opendrive.utils.speed_sign_helper import (
     load_speed_signs,
     split_sections_at_speed_signs,
 )
-from py123d.parser.opendrive.utils.stop_zone_helper import iter_stop_zones, load_stop_signs, unreached_sign_stop_lines
 from py123d.parser.opendrive.utils.static_object_helper import iter_static_objects, load_static_objects
+from py123d.parser.opendrive.utils.stop_zone_helper import iter_stop_zones, load_stop_signs, unreached_sign_stop_lines
 from py123d.parser.opendrive.utils.surface_helper import iter_road_surfaces, load_junction_pavement
 from py123d.parser.opendrive.xodr_parser.opendrive import load_xodr
 
@@ -37,11 +37,20 @@ class OpenDriveMapParser(BaseMapParser):
         yield from iter_xodr_map_objects(self._xodr_path)
 
 
-def iter_xodr_map_objects(xodr_file: Union[Path, IO[bytes]]) -> Iterator[BaseMapObject]:
+def iter_xodr_map_objects(
+    xodr_file: Union[Path, IO[bytes]],
+    interpolation_step_size: float = 1.0,
+    connection_distance_threshold: float = 0.1,
+    internal_only: bool = True,
+) -> Iterator[BaseMapObject]:
     """Yields all map objects extracted from an OpenDRIVE (.xodr) file.
 
     :param xodr_file: Path to the OpenDRIVE (.xodr or .xodr.gz) file, or the file opened in binary mode (then no
         CARLA town data is applied).
+    :param interpolation_step_size: Unused, kept for the callers of the previous parser (NuRec): lanes are sampled
+        to a chord tolerance instead.
+    :param connection_distance_threshold: Unused, kept for the callers of the previous parser (NuRec).
+    :param internal_only: Unused, kept for the callers of the previous parser (NuRec).
     """
     town = xodr_file.name.split(".")[0] if isinstance(xodr_file, Path) else None
     roads, junctions, controllers = load_xodr(xodr_file)

@@ -1,3 +1,5 @@
+import gzip
+import io
 from pathlib import Path
 
 import pytest
@@ -39,3 +41,16 @@ class TestTown15:
         """Every one of CARLA's 62 signs has a zone; the painted stop lines duplicate traffic-light and yield lines."""
         zones = [o for o in town15 if isinstance(o, StopZone) and o.stop_zone_type != StopZoneType.TRAFFIC_LIGHT]
         assert {str(zone.object_id).split("_")[3] for zone in zones} == {str(n) for n in range(62)}
+
+
+def test_the_nurec_xodr_options_leave_the_map_unchanged():
+    """NuRec passes the previous parser's options with an opened file; the parser accepts and ignores them."""
+    xodr = gzip.decompress((CARLA_MAPS / "Town01.xodr.gz").read_bytes())
+    plain = [o.object_id for o in iter_xodr_map_objects(io.BytesIO(xodr))]
+    nurec = iter_xodr_map_objects(
+        xodr_file=io.BytesIO(xodr),
+        interpolation_step_size=1.0,
+        connection_distance_threshold=0.1,
+        internal_only=True,
+    )
+    assert [o.object_id for o in nurec] == plain
