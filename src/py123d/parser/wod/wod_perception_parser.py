@@ -107,9 +107,9 @@ def _lazy_import_tf_and_pb2():
     check_dependencies(modules=["tensorflow"], optional_name="waymo")
     import tensorflow as tf
 
-    os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
+    # Keep TensorFlow off the GPU without hiding it from the process: the AV1 camera codec encodes with NVENC.
     os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
-    tf.config.set_visible_devices(tf.config.list_physical_devices("CPU"))
+    tf.config.set_visible_devices([], "GPU")
 
     # Proto dependencies must be loaded in dependency order before dataset_pb2
     import importlib
