@@ -1,6 +1,6 @@
 """Releases and splits of the NuRec dataset, shared by the parser and the downloader.
 
-A split is either a whole release (``nurec-2601_train``, ``nurec-2604_train``) or a list of
+A split is either a whole release (``nurec-2601_train``, ``nurec-2604_train``, ``nurec-2610_train``) or a list of
 named scenes (``nurec-curated_train``, ``nurec-curated_val``, listed in
 ``nurec_curated_splits.yaml`` next to this module). A scene name is
 ``"<release>/<scene uuid>"``: some scene uuids exist in more than one release, so the uuid
@@ -33,12 +33,14 @@ class NuRecRelease:
 NUREC_RELEASES: Dict[str, NuRecRelease] = {
     "26.01": NuRecRelease(name="26.01", hf_sequences_prefix="sample_set/26.01_release", revision="26.01"),
     "26.04": NuRecRelease(name="26.04", hf_sequences_prefix="sample_set/26.04_release", revision="26.04"),
+    "26.10": NuRecRelease(name="26.10", hf_sequences_prefix="sample_set/26.10_release", revision="26.10"),
 }
 
 # Splits covering every scene of one release.
 NUREC_RELEASE_SPLITS: Dict[str, str] = {
     "nurec-2601_train": "26.01",
     "nurec-2604_train": "26.04",
+    "nurec-2610_train": "26.10",
 }
 
 # Converted and downloaded when no splits are requested. Both are scene lists.

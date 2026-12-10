@@ -1,0 +1,11 @@
+defaults:
+  - nurec-curated-stream
+  - _self_
+
+# Streaming variant of dataset=nurec-2610: every scene of release 26.10, into the split
+# nurec-2610_train. All other options are those of dataset=nurec-curated-stream.
+parser:
+  splits: [nurec-2610_train]
+
+  downloader:
+    output_dir: ${dataset_paths.py123d_download_root}/nurec-2610
