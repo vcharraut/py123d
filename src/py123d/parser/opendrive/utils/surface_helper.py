@@ -50,6 +50,9 @@ _MIN_SURFACE_AREA: Final[float] = 10.0  # [m^2]
 # gores.
 _JUNCTION_PAVEMENT_FILE: Final[Path] = Path(__file__).parents[1] / "carla_maps" / "junction_pavement.json"
 _MIN_PAVEMENT_WIDTH: Final[float] = 0.3  # [m], narrower pavement beyond the lanes is within the export's accuracy
+_BARRIER_WIDTH: Final[float] = 0.8  # [m], foot of a Jersey barrier, ray-cast in CARLA 1.0 Town13
+_EDGE_HEIGHT_REACH: Final[float] = 0.5  # [m], lane vertices this close to a road edge give its height
+_EDGE_HEIGHT_TOLERANCE: Final[float] = 0.05  # [m]
 
 
 def load_junction_pavement(town: Optional[str]) -> Optional[List[Tuple[float, shapely.Polygon]]]:
@@ -62,6 +65,27 @@ def load_junction_pavement(town: Optional[str]) -> Optional[List[Tuple[float, sh
     return None if rows is None else [(z, shapely.Polygon(rings[0], rings[1:])) for z, *rings in rows]
 
 
+def _restore_hills(
+    line: npt.NDArray[np.float64], vertices: npt.NDArray[np.float64], tree: shapely.STRtree
+) -> npt.NDArray[np.float64]:
+    """Puts the lane vertices back whose height a road edge misses: 2D buffers and unions drop collinear vertices.
+
+    :param line: (n, 3) road edge.
+    :param vertices: (m, 3) lane vertices.
+    :param tree: Tree of the lane vertices.
+    :return: Road edge with the missing vertices.
+    """
+    segments = shapely.linestrings(np.stack([line[:-1, :2], line[1:, :2]], axis=1))
+    i, j = tree.query(segments, predicate="dwithin", distance=_EDGE_HEIGHT_REACH)
+    along = shapely.line_locate_point(segments[i], tree.geometries[j], normalized=True)
+    missed = np.abs(line[i, 2] + along * (line[i + 1, 2] - line[i, 2]) - vertices[j, 2]) > _EDGE_HEIGHT_TOLERANCE
+    inner = missed & (along > 0.0) & (along < 1.0)
+    order = np.lexsort([along[inner], i[inner]])
+    i, j, along = i[inner][order], j[inner][order], along[inner][order, None]
+    xy = line[i, :2] + along * (line[i + 1, :2] - line[i, :2])
+    return np.insert(line, i + 1, np.column_stack([xy, vertices[j, 2]]), axis=0)
+
+
 def iter_road_surfaces(
     roads: Dict[int, Dict[str, Any]],
     lanes: Dict[str, Dict[str, Any]],
@@ -70,13 +94,15 @@ def iter_road_surfaces(
     curbs: List[shapely.LineString],
     groups: Dict[str, List[str]],
     pavement: List[Tuple[float, shapely.Polygon]],
+    barriers: List[npt.NDArray[np.float64]],
 ) -> Iterator[BaseMapObject]:
     """Yields walkways, other lane surfaces, road edges, generic drivables and intersections.
 
     The road surface is made of all lanes but sidewalks, raised medians/islands and narrow junction "none" lanes next
     to the reference line (curb strips, checked against CARLA renders). Surfaces above others (bridges) form an upper
     layer. Holes are filled (junction gaps, slivers) unless they are large off-road areas, contain sidewalks or raised
-    lanes, or are curbed islands. CARLA's junction pavement widens the surface where it reaches beyond the lanes.
+    lanes, or are curbed islands. CARLA's junction pavement widens the surface where it reaches beyond the lanes. Median
+    barriers cut it.
 
     :param roads: Parsed roads, keyed by id.
     :param lanes: Lanes, keyed by lane id (see collect_lanes).
@@ -85,6 +111,7 @@ def iter_road_surfaces(
     :param curbs: 2D curb lines (see iter_road_lines).
     :param groups: Lane ids per lane group id (see iter_lanes_and_lane_groups).
     :param pavement: CARLA junction pavement (see load_junction_pavement).
+    :param barriers: Centre lines of the median barriers (see collect_median_barriers).
     """
 
     def is_curb_strip(lane: Dict[str, Any]) -> bool:
@@ -183,6 +210,8 @@ def iter_road_surfaces(
 
     layers = ([s for n, s in enumerate(surfaces) if n not in upper], [surfaces[n] for n in upper])
     lifts = [lifter(layer) for layer in layers]
+    vertices = [shapely.get_coordinates(layer, include_z=True) for layer in layers]
+    vertex_trees = [shapely.STRtree(shapely.points(v[:, :2])) for v in vertices]
     # NOTE: A pavement polygon lies on the layer whose nearest lane is at its height.
     points = np.array([p.representative_point().coords[0] for _, p in pavement]).reshape(-1, 2)
     heights = np.array([z for z, _ in pavement])
@@ -192,6 +221,7 @@ def iter_road_surfaces(
             for layer, lift in zip(layers, lifts)
         ]
     )
+    barrier_segments = np.concatenate([np.stack([b[:-1], b[1:]], axis=1) for b in barriers] or [np.zeros((0, 2, 3))])
     regions, fillers, dropped = [], [], []
     for n, (layer, lift) in enumerate(zip(layers, lifts)):
         parts = shapely.get_parts(closed_union(layer))
@@ -242,6 +272,12 @@ def iter_road_surfaces(
         region = closed_union([region] + paved) if paved else region
         filled += paved
         fillers += [shapely.Polygon(lift(shapely.get_coordinates(f.exterior))) for f in filled]
+        if layer and len(barrier_segments):
+            # NOTE: A barrier can run over and under other roads: it only cuts the layer at its height.
+            middles = barrier_segments.mean(axis=1)
+            at_height = np.abs(lift(middles[:, :2])[:, 2] - middles[:, 2]) < _LAYER_DZ
+            foot = shapely.line_merge(shapely.MultiLineString(list(barrier_segments[at_height, :, :2])))
+            region = region.difference(foot.buffer(_BARRIER_WIDTH / 2, cap_style="flat", join_style="mitre"))
         regions.append(region)
 
     # Other lane types become outline-only surfaces (not raised and not part of a dropped surface piece). Sidewalks
@@ -309,7 +345,7 @@ def iter_road_surfaces(
         other = regions[1 - n]
         region = shapely.orient_polygons(region, exterior_cw=True)
         for ring in [r for p in shapely.get_parts(region) for r in [p.exterior, *p.interiors]]:
-            coords = lifts[n](shapely.get_coordinates(ring))
+            coords = _restore_hills(lifts[n](shapely.get_coordinates(ring)), vertices[n], vertex_trees[n])
             mid = 0.5 * (coords[:-1] + coords[1:])
             seam = np.zeros(len(mid), dtype=bool)
             if not other.is_empty:

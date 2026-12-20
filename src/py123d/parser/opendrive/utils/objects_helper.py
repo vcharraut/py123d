@@ -85,3 +85,28 @@ def iter_crosswalks(
     painted_tree = shapely.STRtree(painted_stop_lines)
     painted_directions = np.array(painted_directions).reshape(-1, 2)
     return crosswalk_tree, painted_stop_lines, painted_tree, painted_directions
+
+
+def collect_median_barriers(roads: Dict[int, Dict[str, Any]]) -> List[npt.NDArray[np.float64]]:
+    """Collects the concrete barriers (RoadRunner "JerseyBarrier" objects) that separate the two ways of a highway.
+
+    One object can run on past its road, along the next ones.
+
+    :param roads: Parsed roads, keyed by id.
+    :return: (n, 3) centre line of the foot of each barrier.
+    """
+    barriers = []
+    for road in roads.values():
+        for obj in road["objects"].findall("object") if road["objects"] is not None else []:
+            outline = obj.find("outline")
+            if obj.get("name") != "JerseyBarrier" or outline is None:
+                continue
+            s, t, z_offset, hdg = (float(obj.get(k, 0.0)) for k in ("s", "t", "zOffset", "hdg"))
+            s_arr = np.array([s])
+            x, y, h = (v[0] for v in eval_reference(road, s_arr))
+            pivot = np.array([x - t * np.sin(h), y + t * np.cos(h), eval_poly(road["elevation"], s_arr)[0] + z_offset])
+            a = h + hdg
+            axes = np.array([[np.cos(a), np.sin(a), 0.0], [-np.sin(a), np.cos(a), 0.0], [0.0, 0.0, 1.0]])
+            corners = np.array([[float(c.get(k)) for k in "uvz"] for c in outline.findall("cornerLocal")])
+            barriers.append(pivot + corners @ axes)
+    return barriers

@@ -6,7 +6,7 @@ from py123d.datatypes.metadata.map_metadata import MapMetadata
 from py123d.parser.base_dataset_parser import BaseMapParser
 from py123d.parser.opendrive.utils.collection import collect_lanes, collect_topology
 from py123d.parser.opendrive.utils.lane_helper import iter_lanes_and_lane_groups
-from py123d.parser.opendrive.utils.objects_helper import iter_crosswalks
+from py123d.parser.opendrive.utils.objects_helper import collect_median_barriers, iter_crosswalks
 from py123d.parser.opendrive.utils.road_line_helper import iter_road_lines
 from py123d.parser.opendrive.utils.signal_helper import collect_stop_lines, iter_traffic_lights
 from py123d.parser.opendrive.utils.speed_sign_helper import (
@@ -84,4 +84,13 @@ def iter_xodr_map_objects(
     )
     yield from iter_traffic_lights(roads, controllers, lanes, signal_zones)
     yield from iter_static_objects(load_static_objects(town))
-    yield from iter_road_surfaces(roads, lanes, raised, curb_lanes, curbs, groups, load_junction_pavement(town) or [])
+    yield from iter_road_surfaces(
+        roads,
+        lanes,
+        raised,
+        curb_lanes,
+        curbs,
+        groups,
+        load_junction_pavement(town) or [],
+        collect_median_barriers(roads),
+    )
