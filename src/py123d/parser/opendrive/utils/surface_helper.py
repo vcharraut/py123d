@@ -53,6 +53,8 @@ _MIN_PAVEMENT_WIDTH: Final[float] = 0.3  # [m], narrower pavement beyond the lan
 _BARRIER_WIDTH: Final[float] = 0.8  # [m], foot of a Jersey barrier, ray-cast in CARLA 1.0 Town13
 _EDGE_HEIGHT_REACH: Final[float] = 0.5  # [m], lane vertices this close to a road edge give its height
 _EDGE_HEIGHT_TOLERANCE: Final[float] = 0.05  # [m]
+_SEAM_STEP: Final[float] = 0.5  # [m], spacing of the seam tests along a road edge
+_SEAM_PROBE: Final[float] = 0.05  # [m], how far beyond a road edge the other layer is looked for
 
 
 def load_junction_pavement(town: Optional[str]) -> Optional[List[Tuple[float, shapely.Polygon]]]:
@@ -84,6 +86,47 @@ def _restore_hills(
     i, j, along = i[inner][order], j[inner][order], along[inner][order, None]
     xy = line[i, :2] + along * (line[i + 1, :2] - line[i, :2])
     return np.insert(line, i + 1, np.column_stack([xy, vertices[j, 2]]), axis=0)
+
+
+def _cut_seams(
+    line: npt.NDArray[np.float64],
+    other: shapely.Geometry,
+    other_height: Callable[[npt.NDArray[np.float64]], npt.NDArray[np.float64]],
+    upper: bool,
+) -> List[npt.NDArray[np.float64]]:
+    """Splits the ring of a layer's road surface into its road edges: the runs that are no seam with the other layer.
+
+    A seam has the other layer, at about the same height, just beyond the ring (the surface lies on the right of its
+    rings). Where both layers share an outer boundary, the upper layer leaves the edge to the ground-level layer.
+    Segments are tested every _SEAM_STEP and split where the result changes.
+
+    :param line: (n, 3) closed ring of the layer, oriented with the surface on its right.
+    :param other: Road surface of the other layer.
+    :param other_height: Height of the other layer at (m, 2) points.
+    :param upper: Whether the ring belongs to the upper layer.
+    :return: (k, 3) road edges.
+    """
+    if other.is_empty:
+        return [line]
+    start, step = line[:-1], np.diff(line, axis=0)
+    length = np.linalg.norm(step[:, :2], axis=1)
+    count = np.maximum(np.ceil(length / _SEAM_STEP), 1).astype(int)
+    segment = np.repeat(np.arange(len(step)), count)
+    index = np.arange(len(segment)) - np.repeat(np.cumsum(count) - count, count)
+    points = start[segment] + ((index + 0.5) / count[segment])[:, None] * step[segment]
+    direction = step[segment, :2] / np.maximum(length[segment], 1e-9)[:, None]
+    beyond = points[:, :2] + _SEAM_PROBE * np.column_stack([-direction[:, 1], direction[:, 0]])
+    level = np.abs(other_height(points[:, :2])[:, 2] - points[:, 2]) < _LAYER_DZ
+    seam = level & shapely.contains_xy(other, beyond[:, 0], beyond[:, 1])
+    if upper:
+        seam |= level & (shapely.distance(other.boundary, shapely.points(points[:, :2])) < 0.01)
+    # NOTE: Where the result changes within a segment, the segment is split: each piece has one result.
+    within = np.flatnonzero((np.diff(seam) != 0) & (np.diff(segment) == 0))
+    cuts = start[segment[within]] + ((index[within] + 1) / count[segment[within]])[:, None] * step[segment[within]]
+    line = np.insert(line, segment[within] + 1, cuts, axis=0)
+    seam = seam[np.union1d(np.flatnonzero(index == 0), within + 1)]
+    ends = np.flatnonzero(np.diff(np.concatenate([[1], seam, [1]])))
+    return [line[a : b + 1] for a, b in zip(ends[::2], ends[1::2]) if b > a]
 
 
 def iter_road_surfaces(
@@ -346,13 +389,7 @@ def iter_road_surfaces(
         region = shapely.orient_polygons(region, exterior_cw=True)
         for ring in [r for p in shapely.get_parts(region) for r in [p.exterior, *p.interiors]]:
             coords = _restore_hills(lifts[n](shapely.get_coordinates(ring)), vertices[n], vertex_trees[n])
-            mid = 0.5 * (coords[:-1] + coords[1:])
-            seam = np.zeros(len(mid), dtype=bool)
-            if not other.is_empty:
-                near = shapely.distance(other, shapely.points(mid[:, :2])) < 0.01
-                seam = near & (np.abs(lifts[1 - n](mid[:, :2])[:, 2] - mid[:, 2]) < _LAYER_DZ)
-            cuts = np.flatnonzero(np.diff(np.concatenate([[1], seam, [1]])))
-            runs += [coords[a : b + 1] for a, b in zip(cuts[::2], cuts[1::2]) if b > a]
+            runs += _cut_seams(coords, other, lifts[1 - n], n == 1)
     edges = shapely.line_merge(shapely.MultiLineString(runs), directed=True)
     edges = [e for e in shapely.get_parts(edges) if e.length > 0.05]
     for n, edge in enumerate(split_line_geometry_by_max_length(edges, _MAX_ROAD_EDGE_LENGTH)):
