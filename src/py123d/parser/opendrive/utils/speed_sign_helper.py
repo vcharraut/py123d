@@ -10,7 +10,7 @@ from py123d.parser.opendrive.xodr_parser.lane import section_at
 
 # NOTE: Exported from CARLA 0.9.16: (road id, lane id, s, limit in km/h) of every lane on which a vehicle takes the
 # limit of a traffic.speed_limit actor, at the first point in driving direction where a car put there takes it (one
-# position per sign, road and driving direction).
+# position per sign, road and driving direction). Town13 is from CARLA 1.0, with one position per lane.
 _SPEED_SIGNS_FILE: Final[Path] = Path(__file__).parents[1] / "carla_maps" / "speed_signs.json"
 _DEFAULT_SPEED_LIMIT: Final[float] = 30.0 / 3.6  # [m/s], CARLA limit of a vehicle that has not passed a speed sign
 _MIN_SECTION_LENGTH: Final[float] = 5.0  # [m], signs closer than this to a lane section border act from that border
