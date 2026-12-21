@@ -136,10 +136,12 @@ def iter_stop_zones(
         painted: bool = False,
         phase_idx: Optional[int] = None,
         approach: Optional[str] = None,
+        move: Optional[Tuple[npt.NDArray[np.float64], ...]] = None,
     ) -> StopZone:
         # NOTE: The 0.5 m strip lies upstream of the stop position, across the full lane width (oriented along the
-        # painted line if there is one, else square to the end of the approach lane if given). The controlled lanes
-        # start at the stop line (junction lanes), like traffic-light lane connectors.
+        # painted line if there is one, else square to the end of the approach lane if given), then moved if
+        # given (from a point, by a rotation, to a point). The controlled lanes start at the stop line (junction lanes),
+        # like traffic-light lane connectors.
         lane, (s0, s1) = lanes[key], section_range(lanes[key])
         upstream = -np.sign(0.5 - lane["id"]) * _STOP_LINE_DEPTH
         s_pair = np.clip(np.array([s_stop + upstream, s_stop]), s0, s1)
@@ -164,6 +166,10 @@ def iter_stop_zones(
             ends = np.array([centre[:2] - half * across, centre[:2] + half * across])
             inner = np.column_stack([np.vstack([ends[0] + depth * back, ends[0]]), inner[:, 2]])
             outer = np.column_stack([np.vstack([ends[1] + depth * back, ends[1]]), outer[:, 2]])
+        if move is not None:
+            start, rotation, end = move
+            inner[:, :2] = (inner[:, :2] - start) @ rotation.T + end
+            outer[:, :2] = (outer[:, :2] - start) @ rotation.T + end
         return StopZone(
             object_id=object_id,
             stop_zone_type=zone_type,
@@ -272,6 +278,37 @@ def iter_stop_zones(
             walked += steps[-1]
         return None
 
+    def light_group(key: str, at_start: bool, merge_group: Any) -> Tuple[Any, int]:
+        # The lanes of one approach to one light: its signal group and approach road.
+        return merge_group, lanes[predecessors[key][0] if at_start and key in predecessors else key]["road"]
+
+    def driving_direction(key: str, at_start: bool) -> npt.NDArray[np.float64]:
+        # Unit direction of a lane at its start or end.
+        centre = 0.5 * (lanes[key]["inner"] + lanes[key]["outer"])[:, :2]
+        step = centre[1] - centre[0] if at_start else centre[-1] - centre[-2]
+        return step / np.linalg.norm(step)
+
+    # NOTE: Where CARLA's red-light line lies past the junction entry: (distance ahead, move of the line from the entry:
+    # see stop_zone). Its positions on the lanes of one approach differ by up to a step: the nearest one moves the line
+    # of all lanes, turned with the road.
+    lights_past: Dict[Tuple[Any, int], Tuple[float, Tuple[npt.NDArray[np.float64], ...]]] = {}
+    for key, at_start, _, _, merge_group, signal_ids, _ in entries:
+        s_entry = lane_start(key) if at_start else lane_end(key)
+        entry = 0.5 * (lanes[key]["inner"] + lanes[key]["outer"])[0 if at_start else -1, :2]
+        for road_id, lane_id, s_carla in (end for signal in signal_ids for end in carla_lights.get(signal, [])):
+            section = section_at(roads[road_id], s_carla)
+            carla_key = lane_key(road_id, section, lane_id)
+            if carla_key not in lanes or ahead_of(key, s_entry, carla_key, s_carla) is None:
+                continue
+            borders = eval_borders(roads[road_id], section, s_carla + np.array([-0.1, 0.0, 0.1]) * sense(carla_key))
+            back, point, ahead = 0.5 * (borders[lane_id] + borders[lane_id - np.sign(lane_id)])[:, :2]
+            (x0, y0), (x1, y1) = driving_direction(key, at_start), (ahead - back) / np.linalg.norm(ahead - back)
+            cos, sin = x0 * x1 + y0 * y1, x0 * y1 - y0 * x1
+            past = float(np.dot(point - entry, (x0, y0)))
+            group = light_group(key, at_start, merge_group)
+            if past > _LIGHT_LINE_PAST and (group not in lights_past or past < lights_past[group][0]):
+                lights_past[group] = past, (entry, np.array([[cos, -sin], [sin, cos]]), point)
+
     merge_groups, signals_of = {}, {}
     for key, at_start, zone_type, signal_sequence, merge_group, signal_ids, reach in entries:
         controlled = [key] if at_start else [s for s in all_successors[key] if s in is_lane] or [key]
@@ -316,8 +353,8 @@ def iter_stop_zones(
                 s_stop = s_hit - _YIELD_BACK * (1.0 if lanes[stop_key]["id"] <= 0 else -1.0)
         # NOTE: CARLA scores a red light where its tail crosses the light's line on the lane, at the last position before
         # the junction its trigger volume leads to (0.5 m steps), whatever the paint. On CARLA towns the light's line is
-        # at the junction entry, or on CARLA's line where that lies further back (behind a junction just before). A
-        # CARLA line inside the junction leaves it at the entry, as a line there would stop vehicles in the junction.
+        # at the junction entry, or on CARLA's line where that lies further back (behind a junction just before) or
+        # further on (lights_past: a trigger volume inside a junction that starts long before the crossing).
         carla_ends = [p for signal in signal_ids for p in carla_lights.get(signal, [])]
         if carla_ends:
             stop_key, s_stop, painted = entry_key, s_entry, False
@@ -374,6 +411,7 @@ def iter_stop_zones(
             signal_sequence,
             # NOTE: A junction lane may already turn at the line, which still faces the approach.
             key if reach is not None and clamped < 0 else None,
+            lights_past.get(light_group(key, at_start, merge_group), (0.0, None))[1],
         )
         signals_of[zone.object_id] = signal_ids
         if merge_group is not None:

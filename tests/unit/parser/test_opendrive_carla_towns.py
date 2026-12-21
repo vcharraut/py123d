@@ -54,6 +54,17 @@ def test_lights_on_the_lanes_of_a_carla_stop_sign_share_its_line():
     assert all(light.shapely_polygon.equals(sign.shapely_polygon) for light, sign in shared)
 
 
+def test_light_lines_inside_a_long_junction_lie_on_carlas_line():
+    """Two Town06 junctions start 6 and 13 m before the place where CARLA scores their lights, on a road that turns."""
+    zones = [o for o in iter_xodr_map_objects(CARLA_MAPS / "Town06.xodr.gz") if isinstance(o, StopZone)]
+    lights = [z.shapely_polygon for z in zones if z.stop_zone_type == StopZoneType.TRAFFIC_LIGHT]
+    roads, *_ = load_xodr(CARLA_MAPS / "Town06.xodr.gz")
+    for road_id, lane_id, s in (end for ends in load_traffic_lights("Town06").values() for end in ends):
+        borders = eval_borders(roads[road_id], section_at(roads[road_id], s), np.array([s]))
+        point = shapely.Point(0.5 * (borders[lane_id] + borders[lane_id - np.sign(lane_id)])[0, :2])
+        assert min(light.distance(point) for light in lights) < 0.6
+
+
 @pytest.mark.parametrize("town", ["Town03", "Town04", "Town05", "Town06", "Town07", "Town10HD"])
 def test_carla_stop_sign_lines_keep_upstream_stopping_window(town):
     """CARLA stop-sign lines sit near the downstream end of CARLA's affected stretch so stopping up to 5 m upstream of
