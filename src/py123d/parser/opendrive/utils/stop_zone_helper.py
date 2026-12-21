@@ -135,10 +135,11 @@ def iter_stop_zones(
         controlled: List[str],
         painted: bool = False,
         phase_idx: Optional[int] = None,
+        approach: Optional[str] = None,
     ) -> StopZone:
         # NOTE: The 0.5 m strip lies upstream of the stop position, across the full lane width (oriented along the
-        # painted line if there is one). The controlled lanes start at the stop line (junction lanes), like
-        # traffic-light lane connectors.
+        # painted line if there is one, else square to the end of the approach lane if given). The controlled lanes
+        # start at the stop line (junction lanes), like traffic-light lane connectors.
         lane, (s0, s1) = lanes[key], section_range(lanes[key])
         upstream = -np.sign(0.5 - lane["id"]) * _STOP_LINE_DEPTH
         s_pair = np.clip(np.array([s_stop + upstream, s_stop]), s0, s1)
@@ -146,16 +147,23 @@ def iter_stop_zones(
         s_pair = s_pair if s_pair[0] != s_pair[1] else np.clip(np.array([s_stop - upstream, s_stop]), s0, s1)
         borders = eval_borders(roads[lane["road"]], lane["section"], s_pair)
         inner, outer = borders[lane["id"] - np.sign(lane["id"])], borders[lane["id"]]
-        if painted:
-            centre = 0.5 * (inner[1] + outer[1])
-            across = painted_directions[painted_tree.nearest(shapely.Point(centre[:2]))]
+        if painted or approach is not None:
+            behind, centre = 0.5 * (inner + outer)
+            depth = _STOP_LINE_DEPTH
+            if painted:
+                across = painted_directions[painted_tree.nearest(shapely.Point(centre[:2]))]
+            else:
+                # NOTE: In a curve, the strip is longer on the lane than along the road's reference line.
+                depth = np.linalg.norm(centre[:2] - behind[:2])
+                across = (lanes[approach]["outer"][-1] - lanes[approach]["inner"][-1])[:2]
+                across = across / np.linalg.norm(across)
             across = across * np.sign(np.dot(across, outer[1, :2] - inner[1, :2]))
             back = np.array([-across[1], across[0]])
             back = back * (1.0 if np.dot(back, inner[0, :2] - inner[1, :2]) >= 0 else -1.0)
             half = 0.5 * np.linalg.norm(outer[1, :2] - inner[1, :2])
             ends = np.array([centre[:2] - half * across, centre[:2] + half * across])
-            inner = np.column_stack([np.vstack([ends[0] + _STOP_LINE_DEPTH * back, ends[0]]), inner[:, 2]])
-            outer = np.column_stack([np.vstack([ends[1] + _STOP_LINE_DEPTH * back, ends[1]]), outer[:, 2]])
+            inner = np.column_stack([np.vstack([ends[0] + depth * back, ends[0]]), inner[:, 2]])
+            outer = np.column_stack([np.vstack([ends[1] + depth * back, ends[1]]), outer[:, 2]])
         return StopZone(
             object_id=object_id,
             stop_zone_type=zone_type,
@@ -215,7 +223,7 @@ def iter_stop_zones(
             if shared_lights:
                 lo = min(hi_reach, max(lo, max(shared_lights) - _RED_LIGHT_PAST - _STOP_LINE_DEPTH / 2))
             hi = max(lo, hi_reach - _STOP_TRIGGER_DEPTH)
-            reach = (lo, hi, last, first, end_key, end_s) if kind == "stop" and end_key in lanes else None
+            reach = (lo, hi, hi_reach, last, first, end_key, end_s) if kind == "stop" and end_key in lanes else None
             entries.append((key, False, _CARLA_SIGN_TYPES[kind], None, ("sign", n), [], reach))
 
     predecessors = {}
@@ -322,11 +330,14 @@ def iter_stop_zones(
         if reach is not None:
             # NOTE: The line moves into CARLA's reach, given in distances before the junction entry (negative: past it,
             # on the first junction lane).
-            lo, hi, last, first, end_key, end_s = reach
+            lo, hi, hi_reach, last, first, end_key, end_s = reach
             if stop_key == key:
                 before = (lane_end(key) - s_stop) * sense(key)
             else:
                 before = (lane_start(stop_key) - s_stop) * sense(stop_key)
+            # NOTE: A line painted this far into the junction guards a merge: past it, vehicles stop in the way.
+            if len(painted_after) and before <= -_YIELD_MERGE:
+                hi = max(hi, min(before, hi_reach))
             clamped = min(max(before, lo), hi)
             # NOTE: A line just past the entry would leave no room for the strip on the junction lane: it stays at the
             # entry if CARLA's stretch (without the margin) still holds the vehicle there.
@@ -361,6 +372,8 @@ def iter_stop_zones(
             controlled,
             painted,
             signal_sequence,
+            # NOTE: A junction lane may already turn at the line, which still faces the approach.
+            key if reach is not None and clamped < 0 else None,
         )
         signals_of[zone.object_id] = signal_ids
         if merge_group is not None:

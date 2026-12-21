@@ -113,6 +113,10 @@ def test_carla_stop_sign_lines_keep_upstream_stopping_window(town):
                             tail_s = path.project(zpt) - 1.8 * _VEHICLE_HALF_LENGTH
                             light_s = path.project(centre_at(lanes[lkey], ls))
                             assert light_s - tail_s >= 0.4
+            elif (town, n) in (("Town03", 5), ("Town03", 6)):
+                # Painted 11 m into the junction, just before a merging lane: these lines stay on their paint.
+                assert to_last >= -0.1
+                assert window >= 3.0
             else:
                 assert to_last >= -0.1
                 assert window >= min(5.0, (first - last) - _REACH_MARGIN - _STOP_LINE_DEPTH - 0.05)
