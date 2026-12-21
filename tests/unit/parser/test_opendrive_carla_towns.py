@@ -2,12 +2,24 @@ import gzip
 import io
 from pathlib import Path
 
+import numpy as np
 import pytest
 import shapely
-
 from py123d.datatypes import GenericDrivable, StopZone, StopZoneType
 from py123d.parser.opendrive import opendrive_map_parser
 from py123d.parser.opendrive.opendrive_map_parser import iter_xodr_map_objects
+from py123d.parser.opendrive.utils.collection import collect_lanes, collect_topology
+from py123d.parser.opendrive.utils.id_system import lane_key
+from py123d.parser.opendrive.utils.speed_sign_helper import load_speed_signs, split_sections_at_speed_signs
+from py123d.parser.opendrive.utils.stop_zone_helper import (
+    _REACH_MARGIN,
+    _STOP_LINE_DEPTH,
+    _VEHICLE_HALF_LENGTH,
+    load_stop_signs,
+    load_traffic_lights,
+)
+from py123d.parser.opendrive.xodr_parser.lane import eval_borders, section_at
+from py123d.parser.opendrive.xodr_parser.opendrive import load_xodr
 
 CARLA_MAPS = Path(opendrive_map_parser.__file__).parent / "carla_maps"
 
@@ -40,6 +52,70 @@ def test_lights_on_the_lanes_of_a_carla_stop_sign_share_its_line():
     shared = [(light, sign) for light in lights for sign in signs if set(light.lane_ids) & set(sign.lane_ids)]
     assert len(shared) == 2
     assert all(light.shapely_polygon.equals(sign.shapely_polygon) for light, sign in shared)
+
+
+@pytest.mark.parametrize("town", ["Town03", "Town04", "Town05", "Town06", "Town07", "Town10HD"])
+def test_carla_stop_sign_lines_keep_upstream_stopping_window(town):
+    """CARLA stop-sign lines sit near the downstream end of CARLA's affected stretch so stopping up to 5 m upstream of
+    the line keeps the ego centre inside [last, first], without collapsing on short end_key lanes or pushing a shared
+    red-light line past CARLA's RunningRedLightTest tail bound."""
+    xodr_path = CARLA_MAPS / f"{town}.xodr.gz"
+    zones = [o for o in iter_xodr_map_objects(xodr_path) if isinstance(o, StopZone)]
+    stop_zones = [z for z in zones if z.stop_zone_type == StopZoneType.STOP_SIGN]
+    light_lanes = {lid for z in zones if z.stop_zone_type == StopZoneType.TRAFFIC_LIGHT for lid in z.lane_ids}
+
+    roads, junctions, _ = load_xodr(xodr_path)
+    split_sections_at_speed_signs(roads, load_speed_signs(town))
+    lanes, *_ = collect_lanes(roads)
+    all_successors, all_predecessors, is_lane, *_ = collect_topology(roads, junctions, lanes)
+    carla_lights = load_traffic_lights(town)
+
+    by_sign = {}
+    for zone in stop_zones:
+        assert zone.shapely_polygon.area > 0.1
+        oid = str(zone.object_id)
+        if oid.startswith("carla_stop_sign_"):
+            by_sign.setdefault(int(oid.split("_")[3]), []).append(zone)
+
+    def centre_at(lane, s_val):
+        borders = eval_borders(roads[lane["road"]], lane["section"], np.array([s_val]))
+        return shapely.Point(0.5 * (borders[lane["id"]] + borders[lane["id"] - np.sign(lane["id"])])[0, :2])
+
+    for n, (kind, _, _, _, approaches) in enumerate(load_stop_signs(town) or []):
+        if kind != "stop":
+            continue
+        for road_id, lane_id, s, first, last, end_road, end_lane, end_s in approaches:
+            key = lane_key(road_id, section_at(roads[road_id], s), lane_id)
+            if key not in is_lane:
+                continue
+            end_key = lane_key(end_road, section_at(roads[end_road], end_s), end_lane)
+            ctrl = [sk for sk in all_successors[key] if sk in is_lane] or [key]
+            zone = next(z for z in by_sign[n] if set(ctrl) & set(z.lane_ids))
+            zpt = zone.shapely_polygon.centroid
+            best_ck = min(
+                ctrl,
+                key=lambda ck: shapely.LineString(0.5 * (lanes[ck]["inner"] + lanes[ck]["outer"])[:, :2]).distance(zpt),
+            )
+            chain = ([all_predecessors[key][0]] if all_predecessors.get(key) else []) + [key, best_ck]
+            path = shapely.LineString(np.vstack([0.5 * (lanes[k]["inner"] + lanes[k]["outer"])[:, :2] for k in chain]))
+            downstream_from_last = path.project(zpt) - path.project(centre_at(lanes[end_key], end_s))
+            to_last = _VEHICLE_HALF_LENGTH - downstream_from_last
+            window = (first - last) - to_last
+            if set(ctrl) & light_lanes:
+                # Shared with a traffic light (Town03): stays inside [last, first] and keeps ego tail before CARLA's
+                # red-light line.
+                assert to_last >= 0.4
+                assert window >= 1.0
+                for pts in carla_lights.values():
+                    for lr, ll, ls in pts:
+                        lkey = lane_key(lr, section_at(roads[lr], ls), ll)
+                        if lkey == best_ck:
+                            tail_s = path.project(zpt) - 1.8 * _VEHICLE_HALF_LENGTH
+                            light_s = path.project(centre_at(lanes[lkey], ls))
+                            assert light_s - tail_s >= 0.4
+            else:
+                assert to_last >= -0.1
+                assert window >= min(5.0, (first - last) - _REACH_MARGIN - _STOP_LINE_DEPTH - 0.05)
 
 
 @pytest.fixture(scope="module")

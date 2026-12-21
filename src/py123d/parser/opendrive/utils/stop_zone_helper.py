@@ -21,6 +21,9 @@ _STOP_LINE_MERGE: Final[float] = 0.2  # [m], stop lines of one signal group or s
 # stopping at the line has its centre this far behind it (CARLA leaderboard hero vehicle, Lincoln MKZ 2020).
 _VEHICLE_HALF_LENGTH: Final[float] = 2.45  # [m]
 _REACH_MARGIN: Final[float] = 0.5  # [m], kept inside the affected stretch
+# NOTE: A vehicle clearing a stop sign up to this far upstream of the stop line must still have its centre inside
+# CARLA's affected stretch, so CARLA stop-sign lines sit near the downstream end of the stretch.
+_STOP_TRIGGER_DEPTH: Final[float] = 5.0  # [m]
 # NOTE: CARLA's red-light test fires when the vehicle's tail (from 0.8 half lengths behind its centre) crosses the line
 # at the junction entry: a painted line further past the entry than this is no traffic-light stop line.
 _RED_LIGHT_PAST: Final[float] = 1.8 * _VEHICLE_HALF_LENGTH - _REACH_MARGIN  # [m]
@@ -171,18 +174,49 @@ def iter_stop_zones(
         (key, at_start, zone_type, sequence, ("signal", group) if zone_type == traffic_light else None, signals, None)
         for (key, at_start), (zone_type, group, sequence, signals) in stop_lines.items()
     ]
+    # NOTE: A light on the lanes of a CARLA stop sign shares the sign's line (below). Keep that line upstream enough
+    # that a vehicle stopped at it keeps its tail before CARLA's red-light line.
+    light_before: Dict[str, float] = {}
+    for (lkey, at_start), (zone_type, _, _, signals) in stop_lines.items():
+        if zone_type != traffic_light:
+            continue
+        lctrl = [lkey] if at_start else [s for s in all_successors[lkey] if s in is_lane] or [lkey]
+        s_ref = lane_start(lkey) if at_start else lane_end(lkey)
+        befores = []
+        for signal in dict.fromkeys(signals):
+            for road_id, lane_id, s_carla in carla_lights.get(signal, []):
+                ckey = lane_key(road_id, section_at(roads[road_id], s_carla), lane_id)
+                if ckey not in lanes:
+                    continue
+                if (d := ahead_of(ckey, s_carla, lkey, s_ref)) is not None:
+                    befores.append(d)
+                elif (d := ahead_of(lkey, s_ref, ckey, s_carla)) is not None:
+                    befores.append(-d)
+        if befores:
+            most_upstream = max(befores)
+            for lane_id in lctrl:
+                light_before[lane_id] = max(light_before.get(lane_id, -np.inf), most_upstream)
+
     for n, (kind, _, _, _, approaches) in enumerate(carla_signs):
         for road_id, lane_id, s, first, last, end_road, end_lane, end_s in approaches:
             key = lane_key(road_id, section_at(roads[road_id], s), lane_id)
+            if key not in is_lane:
+                continue
             end_key = lane_key(end_road, section_at(roads[end_road], end_s), end_lane)
             # NOTE: CARLA scores stop signs only: the vehicle's centre must stop in the affected stretch. Its front stops at
             # the middle of the stop zone's strip (the stop line drawn through it), half a strip before the stop position.
+            # Shift the upper bound down by _STOP_TRIGGER_DEPTH so stopping up to that far upstream of the line still
+            # lands inside the stretch, without pushing a line shared with a CARLA traffic light past its red-light bound.
             margin = min(_REACH_MARGIN, (first - last) / 2)
             back = _VEHICLE_HALF_LENGTH + _STOP_LINE_DEPTH / 2
-            lo, hi = last + margin - back, first - margin - back
+            lo, hi_reach = last + margin - back, first - margin - back
+            controlled = [s for s in all_successors[key] if s in is_lane] or [key]
+            shared_lights = [light_before[c] for c in controlled if c in light_before]
+            if shared_lights:
+                lo = min(hi_reach, max(lo, max(shared_lights) - _RED_LIGHT_PAST - _STOP_LINE_DEPTH / 2))
+            hi = max(lo, hi_reach - _STOP_TRIGGER_DEPTH)
             reach = (lo, hi, last, first, end_key, end_s) if kind == "stop" and end_key in lanes else None
-            if key in is_lane:
-                entries.append((key, False, _CARLA_SIGN_TYPES[kind], None, ("sign", n), [], reach))
+            entries.append((key, False, _CARLA_SIGN_TYPES[kind], None, ("sign", n), [], reach))
 
     predecessors = {}
     for key, nexts in all_successors.items():
@@ -310,7 +344,13 @@ def iter_stop_zones(
                         stop_key = predecessors[stop_key][0]
                     s_stop = lane_end(stop_key) - rest * sense(stop_key)
                 else:
-                    stop_key, s_stop = end_key, end_s + (last - clamped) * sense(end_key)
+                    # NOTE: When last lies near or before the lane end, shifting downstream can cross onto a successor
+                    # lane; walk forward along successors just as clamped >= 0 walks backward along predecessors.
+                    stop_key, rest = end_key, (end_s - lane_start(end_key)) * sense(end_key) + (last - clamped)
+                    while abs(lane_end(stop_key) - lane_start(stop_key)) < rest and all_successors.get(stop_key):
+                        rest -= abs(lane_end(stop_key) - lane_start(stop_key))
+                        stop_key = all_successors[stop_key][0]
+                    s_stop = lane_start(stop_key) + rest * sense(stop_key)
         sign = merge_group is not None and merge_group[0] == "sign"
         object_id = f"carla_{zone_type.name.lower()}_{merge_group[1]}_{key}" if sign else f"stop_{key}"
         zone = stop_zone(
