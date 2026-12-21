@@ -32,6 +32,11 @@ _YIELD_MERGE: Final[float] = 10.0  # [m], ... where it is at least this far into
 # before it of the first and last lane centre positions where scenario_runner's RunningStopTest counts a vehicle as
 # affected (negative: inside the junction), and the last of these positions.
 _CARLA_SIGNS_FILE: Final[Path] = Path(__file__).parents[1] / "carla_maps" / "stop_signs.json"
+# NOTE: Exported from CARLA 1.0 (scripts/opendrive_parity/export_traffic_lights.py): [signal id, [(road id, lane id, s)]]
+# of every traffic light, the lane positions where the leaderboard's RunningRedLightTest scores it (its tail crossing).
+_CARLA_LIGHTS_FILE: Final[Path] = Path(__file__).parents[1] / "carla_maps" / "traffic_lights.json"
+_LIGHT_LINE_PAST: Final[float] = 1.0  # [m], a light's stop line at the entry further past CARLA's line moves onto it
+_LIGHT_LINE_SEARCH: Final[float] = 15.0  # [m], downstream distance searched from CARLA's line for the stop line
 _CARLA_SIGN_TYPES: Final[Dict[str, StopZoneType]] = {"stop": StopZoneType.STOP_SIGN, "yield": StopZoneType.YIELD_SIGN}
 _SIGN_MATCH: Final[float] = 8.0  # [m], an OpenDRIVE stop line ending this close to a CARLA sign belongs to it
 
@@ -46,6 +51,7 @@ def iter_stop_zones(
     painted_tree: shapely.STRtree,
     painted_directions: npt.NDArray[np.float64],
     carla_signs: List[List[Any]],
+    carla_lights: Dict[str, List[List[Any]]],
 ) -> Generator[BaseMapObject, None, Dict[str, List[StopZone]]]:
     """Yields stop zones of signal stop lines and CARLA stop / yield signs. Painted stop lines without a signal make
     no stop zone: on the CARLA towns they duplicate a signal's stop line or have no sign at all.
@@ -63,6 +69,7 @@ def iter_stop_zones(
     :param painted_tree: Tree of the painted stop line areas.
     :param painted_directions: (n, 2) unit directions of the painted stop lines.
     :param carla_signs: CARLA stop and yield signs (see load_stop_signs), replacing the OpenDRIVE ones.
+    :param carla_lights: Lane positions where CARLA scores each traffic-light signal (see load_traffic_lights).
     :return: Stop zones of each traffic-light signal, keyed by signal id, returned once all stop zones are yielded.
     """
 
@@ -70,6 +77,23 @@ def iter_stop_zones(
         sections, road = roads[lane["road"]]["sections"], roads[lane["road"]]
         s_end = sections[lane["section"] + 1]["s"] if lane["section"] + 1 < len(sections) else road["length"]
         return sections[lane["section"]]["s"], s_end
+
+    sense = lambda k: 1.0 if lanes[k]["id"] <= 0 else -1.0
+    lane_end = lambda k: section_range(lanes[k])[1 if lanes[k]["id"] <= 0 else 0]
+    lane_start = lambda k: section_range(lanes[k])[0 if lanes[k]["id"] <= 0 else 1]
+
+    def ahead_of(key: str, s: float, target: str, s_target: float) -> Optional[float]:
+        # Distance in driving direction from s on lane key to s_target on lane target, along successors, if the target
+        # lies ahead within _LIGHT_LINE_SEARCH.
+        todo = [(key, (lane_start(key) - s) * sense(key))]
+        while todo:
+            k, offset = todo.pop()
+            if k == target and (d := offset + (s_target - lane_start(k)) * sense(k)) >= 0.0:
+                return d
+            offset += abs(lane_end(k) - lane_start(k))
+            if offset < _LIGHT_LINE_SEARCH:
+                todo += [(n, offset) for n in all_successors.get(k, [])]
+        return None
 
     def lane_hits(
         key: str,
@@ -151,9 +175,11 @@ def iter_stop_zones(
         for road_id, lane_id, s, first, last, end_road, end_lane, end_s in approaches:
             key = lane_key(road_id, section_at(roads[road_id], s), lane_id)
             end_key = lane_key(end_road, section_at(roads[end_road], end_s), end_lane)
-            # NOTE: CARLA scores stop signs only: the vehicle's centre must stop in the affected stretch.
+            # NOTE: CARLA scores stop signs only: the vehicle's centre must stop in the affected stretch. Its front stops at
+            # the middle of the stop zone's strip (the stop line drawn through it), half a strip before the stop position.
             margin = min(_REACH_MARGIN, (first - last) / 2)
-            lo, hi = last + margin - _VEHICLE_HALF_LENGTH, first - margin - _VEHICLE_HALF_LENGTH
+            back = _VEHICLE_HALF_LENGTH + _STOP_LINE_DEPTH / 2
+            lo, hi = last + margin - back, first - margin - back
             reach = (lo, hi, last, first, end_key, end_s) if kind == "stop" and end_key in lanes else None
             if key in is_lane:
                 entries.append((key, False, _CARLA_SIGN_TYPES[kind], None, ("sign", n), [], reach))
@@ -226,6 +252,10 @@ def iter_stop_zones(
             else np.zeros(0)
         )
         painted = len(painted_before) + len(painted_after) > 0
+        entry_key = controlled[0] if at_start else key
+        s0, s1 = section_range(lanes[entry_key])
+        forward = lanes[entry_key]["id"] <= 0
+        s_entry = (s1 if forward else s0) if not at_start else (s0 if forward else s1)
         if len(painted_before):
             stop_key, s_stop = key, np.median(painted_before)
         elif len(painted_after):
@@ -234,10 +264,7 @@ def iter_stop_zones(
             stop_key = key
             s_stop = crossing.min() if lanes[key]["id"] <= 0 else crossing.max()
         else:
-            stop_key = controlled[0] if at_start else key
-            s0, s1 = section_range(lanes[stop_key])
-            forward = lanes[stop_key]["id"] <= 0
-            s_stop = (s1 if forward else s0) if not at_start else (s0 if forward else s1)
+            stop_key, s_stop = entry_key, s_entry
         if zone_type == StopZoneType.YIELD_SIGN and not painted and not at_start:
             # NOTE: Without a painted line, a vehicle yields at the junction entry, or on merge ramps (whose junction
             # starts long before the merge) where its lane first meets a lane coming from another road.
@@ -245,12 +272,22 @@ def iter_stop_zones(
             if conflicts and min(conflicts)[0] >= _YIELD_MERGE:
                 _, stop_key, s_hit = min(conflicts)
                 s_stop = s_hit - _YIELD_BACK * (1.0 if lanes[stop_key]["id"] <= 0 else -1.0)
+        # NOTE: CARLA scores a red light where its tail crosses the light's line on the lane, at the last position before
+        # the junction its trigger volume leads to (0.5 m steps), whatever the paint. On CARLA towns the light's line is
+        # at the junction entry, or on CARLA's line where that lies further back (behind a junction just before). A
+        # CARLA line inside the junction leaves it at the entry, as a line there would stop vehicles in the junction.
+        carla_ends = [p for signal in signal_ids for p in carla_lights.get(signal, [])]
+        if carla_ends:
+            stop_key, s_stop, painted = entry_key, s_entry, False
+        for road_id, lane_id, s_carla in carla_ends:
+            carla_key = lane_key(road_id, section_at(roads[road_id], s_carla), lane_id)
+            if carla_key in lanes and (ahead := ahead_of(carla_key, s_carla, stop_key, s_stop)) is not None:
+                if ahead > _LIGHT_LINE_PAST:
+                    stop_key, s_stop = carla_key, s_carla
+                break
         if reach is not None:
             # NOTE: The line moves into CARLA's reach, given in distances before the junction entry (negative: past it,
             # on the first junction lane).
-            sense = lambda k: 1.0 if lanes[k]["id"] <= 0 else -1.0
-            lane_end = lambda k: section_range(lanes[k])[1 if lanes[k]["id"] <= 0 else 0]
-            lane_start = lambda k: section_range(lanes[k])[0 if lanes[k]["id"] <= 0 else 1]
             lo, hi, last, first, end_key, end_s = reach
             if stop_key == key:
                 before = (lane_end(key) - s_stop) * sense(key)
@@ -290,6 +327,29 @@ def iter_stop_zones(
             merge_groups.setdefault(merge_group, []).append(zone)
             continue
         yield zone
+
+    # NOTE: CARLA scores a stop sign whatever the light shows, and a vehicle stopped at it lies past a light line at the
+    # junction entry (Town03). A light on the lanes of a CARLA stop sign shares the sign's line.
+    sign_outlines = {
+        lane_id: zone.outline
+        for (kind, _), zones in merge_groups.items()
+        if kind == "sign"
+        for zone in zones
+        if zone.stop_zone_type == StopZoneType.STOP_SIGN
+        for lane_id in zone.lane_ids
+    }
+    for (kind, _), zones in merge_groups.items():
+        for i, zone in enumerate(zones):
+            shared = [sign_outlines[lane_id] for lane_id in zone.lane_ids if lane_id in sign_outlines]
+            if kind == "signal" and shared:
+                zones[i] = StopZone(
+                    object_id=zone.object_id,
+                    stop_zone_type=zone.stop_zone_type,
+                    outline=shared[0],
+                    lane_ids=zone.lane_ids,
+                    intersection_id=zone.intersection_id,
+                    phase_idx=zone.phase_idx,
+                )
 
     # NOTE: The stop lines of one signal group or sign that lie side by side are one stop line across the road: one stop
     # zone controlling the lanes of all of them. Closing (buffer out, then in) bridges the gaps between their strips.
@@ -372,6 +432,15 @@ def unreached_sign_stop_lines(
         signals = set(stop_lines[min(near, key=near.get)][3])
         kept |= {key for key in ends if signals & set(stop_lines[key][3])}
     return {key: line for key, line in stop_lines.items() if line[0] == StopZoneType.TRAFFIC_LIGHT or key in kept}
+
+
+def load_traffic_lights(town: Optional[str]) -> Dict[str, List[List[Any]]]:
+    """Loads the lane positions where the CARLA leaderboard scores each traffic light of a town map.
+
+    :param town: Town name, i.e. the OpenDRIVE file name without suffixes.
+    :return: (road id, lane id, s) positions per OpenDRIVE signal id (see _CARLA_LIGHTS_FILE), empty for other maps.
+    """
+    return {str(signal): ends for signal, ends in json.loads(_CARLA_LIGHTS_FILE.read_text()).get(town, [])}
 
 
 def load_stop_signs(town: Optional[str]) -> Optional[List[List[Any]]]:

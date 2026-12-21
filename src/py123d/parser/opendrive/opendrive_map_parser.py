@@ -15,7 +15,12 @@ from py123d.parser.opendrive.utils.speed_sign_helper import (
     split_sections_at_speed_signs,
 )
 from py123d.parser.opendrive.utils.static_object_helper import iter_static_objects, load_static_objects
-from py123d.parser.opendrive.utils.stop_zone_helper import iter_stop_zones, load_stop_signs, unreached_sign_stop_lines
+from py123d.parser.opendrive.utils.stop_zone_helper import (
+    iter_stop_zones,
+    load_stop_signs,
+    load_traffic_lights,
+    unreached_sign_stop_lines,
+)
 from py123d.parser.opendrive.utils.surface_helper import iter_road_surfaces, load_junction_pavement
 from py123d.parser.opendrive.xodr_parser.opendrive import load_xodr
 
@@ -81,6 +86,7 @@ def iter_xodr_map_objects(
         painted_tree,
         painted_directions,
         carla_signs or [],
+        load_traffic_lights(town),
     )
     yield from iter_traffic_lights(roads, controllers, lanes, signal_zones)
     yield from iter_static_objects(load_static_objects(town))

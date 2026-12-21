@@ -4,7 +4,7 @@
 # positions at which scenario_runner's RunningStopTest counts a vehicle as affected by the sign (negative: inside the
 # junction), and the last of these positions. Affected: the vehicle's waypoint within PROXIMITY of the trigger centre
 # and one of its waypoints up to PROXIMITY ahead inside the trigger volume (x 1.2, axis-aligned). A stop only counts
-# there. Python 3.12 + carla wheel.
+# there. Python 3.12 + carla wheel, or in the CARLA 1.0 co-sim image (its classic towns are the "_Opt" maps).
 #   PYTHONPATH=<whl_dir> python3.12 scripts/opendrive_parity/export_stop_signs.py <out.json> <port> Town03 [Town04 ...]
 import json, os, sys
 import carla
@@ -15,15 +15,16 @@ client = carla.Client("localhost", port); client.set_timeout(300)
 signs = json.load(open(out)) if os.path.exists(out) else {}
 for town in towns:
     world = client.get_world()
-    if not world.get_map().name.endswith(town):
-        world = client.load_world(town)
+    if world.get_map().name.split("/")[-1] not in (town, town + "_Opt"):
+        names = {n.split("/")[-1] for n in client.get_available_maps()}
+        world = client.load_world(town if town in names else town + "_Opt")
     cmap = world.get_map()
     # NOTE: On large maps (Town11, 12, 13) actors farther than actor_active_distance from the hero are dormant and not
     # listed: a hero hovering with physics off and an unbounded distance keep every sign.
     settings = world.get_settings()
     settings.actor_active_distance = 1e6
     world.apply_settings(settings)
-    hero_bp = world.get_blueprint_library().find("vehicle.tesla.model3")
+    hero_bp = world.get_blueprint_library().filter("vehicle.lincoln.mkz*")[0]
     hero_bp.set_attribute("role_name", "hero")
     spawn = cmap.get_spawn_points()[0]
     spawn.location.z += 150

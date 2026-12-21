@@ -19,16 +19,45 @@ def town07():
 
 class TestTown07:
     def test_every_stop_sign_has_a_stop_zone(self, town07):
-        """CARLA's stop test reaches 9 of the 19 stop signs; the other 10 keep their OpenDRIVE stop line."""
+        """CARLA 1.0's stop test reaches all 19 stop signs (0.9.16 reached 9)."""
         stop_zones = [o for o in town07 if isinstance(o, StopZone) and o.stop_zone_type == StopZoneType.STOP_SIGN]
         assert len(stop_zones) == 19
-        assert sum(str(zone.object_id).startswith("carla_") for zone in stop_zones) == 9
+        assert sum(str(zone.object_id).startswith("carla_") for zone in stop_zones) == 19
 
     def test_junction_road_is_as_wide_as_carla_paves_it(self, town07):
         """Junction 543 has no shoulder lane in the OpenDRIVE file, CARLA paves it as wide as the roads entering it."""
         beyond_the_turning_lane = shapely.Point(-104.0, -112.0)
         drivables = [shapely.Polygon(o.outline.array[:, :2]) for o in town07 if isinstance(o, GenericDrivable)]
         assert any(drivable.contains(beyond_the_turning_lane) for drivable in drivables)
+
+
+def test_lights_on_the_lanes_of_a_carla_stop_sign_share_its_line():
+    """Town03 stop signs 37 and 38 act on lanes with a light: CARLA scores the stop whatever the light shows, and a
+    vehicle stopped there must also hold for the red light, so both have one line."""
+    zones = [o for o in iter_xodr_map_objects(CARLA_MAPS / "Town03.xodr.gz") if isinstance(o, StopZone)]
+    signs = [z for z in zones if z.stop_zone_type == StopZoneType.STOP_SIGN]
+    lights = [z for z in zones if z.stop_zone_type == StopZoneType.TRAFFIC_LIGHT]
+    shared = [(light, sign) for light in lights for sign in signs if set(light.lane_ids) & set(sign.lane_ids)]
+    assert len(shared) == 2
+    assert all(light.shapely_polygon.equals(sign.shapely_polygon) for light, sign in shared)
+
+
+@pytest.fixture(scope="module")
+def town04():
+    return list(iter_xodr_map_objects(CARLA_MAPS / "Town04.xodr.gz"))
+
+
+class TestTown04:
+    def test_light_lines_behind_a_junction_just_before_lie_on_carlas_line(self, town04):
+        """Lights 143 and 144 face approaches that cross a junction just before theirs: their lines lie where CARLA
+        scores a red light (its last waypoint before the first junction), not 7.5 m on at the second junction."""
+        lights = [
+            o.shapely_polygon
+            for o in town04
+            if isinstance(o, StopZone) and o.stop_zone_type == StopZoneType.TRAFFIC_LIGHT
+        ]
+        for carla_line in (shapely.Point(329.4, 172.3), shapely.Point(311.2, 187.9)):
+            assert min(light.distance(carla_line) for light in lights) < 0.6
 
 
 @pytest.fixture(scope="module")

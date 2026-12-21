@@ -64,7 +64,7 @@ Available Modalities
      - Depending on the collected dataset. For further information, see :class:`~py123d.datatypes.BoxDetectionsSE3`.
    * - Traffic Lights
      - (✓)
-     - The maps provide the traffic lights of the CARLA towns as :class:`~py123d.datatypes.TrafficLight` objects, placed at the signal post of the OpenDRIVE ``<signal>`` with the lanes, stop zone and junction they control. Light states are only available for pre-converted logs (lead123d).
+     - The maps provide the traffic lights of the CARLA towns as :class:`~py123d.datatypes.TrafficLight` objects, placed at the signal post of the OpenDRIVE ``<signal>`` with the lanes, stop zone and junction they control. Each stop zone lies where the CARLA 1.0 leaderboard scores a red light (``carla_maps/traffic_lights.json``) or a stop sign (``carla_maps/stop_signs.json``). A light on the lanes of a CARLA stop sign shares the sign's stop zone (Town03). Light states are only available for pre-converted logs (lead123d).
    * - Cameras
      - ✓
      - Depending on the collected dataset. For further information, see :class:`~py123d.datatypes.Camera`.
